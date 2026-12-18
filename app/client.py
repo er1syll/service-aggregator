@@ -1,39 +1,56 @@
 import asyncio
+
 import httpx
+
 from app.config import settings
 
 
 class ExternalAPIError(Exception):
-    def __init__(self,message:str,status_code:int=502):
-        self.message = message
+    def __init__(self, detail: str, status_code: int = 502):
+        self.detail = detail
         self.status_code = status_code
-        super().__init__(self.message)
+        super().__init__(detail)
 
 
-class WeatherClient:
-    def __init__(self, base_url: str = settings.weather_base_url):
-        self.base_url = base_url
-        self.timeout = settings.request_timeout
-        self.max_retries = settings.max_retries
+class GitHubClient:
+    def __init__(
+        self,
+        base_url: str = settings.github_base_url,
+        timeout: float = settings.request_timeout,
+        max_retries: int = settings.max_retries,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self.transport = transport
 
-    async def get_forecast(self, lat: float, lon: float) -> dict:
-        url = f"{self.base_url}/forecast"
-        params = {"latitude": lat, "longitude": lon, "current_weather": "true"}
-
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+    async def get_user(self, username: str) -> dict:
+        async with httpx.AsyncClient(
+            timeout=self.timeout,
+            headers={"Accept": "application/vnd.github+json"},
+            transport=self.transport,
+        ) as client:
             for attempt in range(1, self.max_retries + 1):
                 try:
-                    response = await client.get(url,params=params)
-                    if response.status_code >= 500:
-                        raise httpx.HTTPStatusError(
-                            "Upstream 5xx error", request=response.request, response=response
-                        )
+                    response = await client.get(f"{self.base_url}/users/{username}")
                     response.raise_for_status()
-                    return response.json()
-                except(httpx.TimeoutException, httpx.HTTPStatusError, httpx.RequestError) as exc:
-                    if isinstance(exc,httpx.StatusError) and exc.response.status_code < 500:
-                        raise ExternalAPIError(f"Upstream rejected request: {exc.response.status_code}", 502)
-                    if attempt == self.max_retries:
-                        raise ExternalAPIError("External weather service unavailable after retries", 502)
-                    await asyncio.sleep(0.5 * attempt)  # Brief backoff before retry
-        raise ExternalAPIError("Unexpected client error", 502)
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code < 500:
+                        raise ExternalAPIError(
+                            f"GitHub rejected user '{username}' (status {exc.response.status_code})"
+                        ) from exc
+                except httpx.RequestError:
+                    pass
+                else:
+                    try:
+                        data = response.json()
+                    except ValueError as exc:
+                        raise ExternalAPIError("Invalid GitHub JSON") from exc
+                    if not isinstance(data, dict):
+                        raise ExternalAPIError("Invalid GitHub response")
+                    return data
+
+                if attempt < self.max_retries:
+                    await asyncio.sleep(0.2 * attempt)
+        raise ExternalAPIError(f"GitHub API unavailable after {self.max_retries} attempts")

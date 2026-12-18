@@ -1,7 +1,8 @@
-from pydantic_settings import BaseSettings,SettingsConfigDict
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
 
 class Settings(BaseSettings):
-    currency_base_url: str = "https://api.open-meteo.com/v1"
+    github_base_url: str = "https://api.github.com"
     request_timeout: float = 5.0
     max_retries: int = 3
 
